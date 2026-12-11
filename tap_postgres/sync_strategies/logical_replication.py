@@ -136,73 +136,116 @@ def create_hstore_elem_query(elem):
     return sql.SQL("SELECT hstore_to_array({})").format(sql.Literal(elem))
 
 
-def create_hstore_elem(conn_info, elem):
-    with post_db.open_connection(conn_info, False, True) as conn:
+# wal2json sends array and hstore values as Postgres text literals, which are cast back on the server. The casts
+# reuse one connection per database: opening one per value (~40 ms with TLS) held LOG_BASED replication of a
+# table with an array column to ~25-75 rows/s.
+_CAST_CONNECTIONS = {}
+# Keepalives, so a connection that a NAT or proxy dropped while idle fails within ~2 minutes instead of hanging,
+# and a statement timeout, since casting one value is instant.
+_CAST_CONNECTION_PARAMS = {
+    'keepalives': 1,
+    'keepalives_idle': 60,
+    'keepalives_interval': 15,
+    'keepalives_count': 4,
+    'options': '-c statement_timeout=60000',
+}
+
+
+def _cast_connection(conn_info):
+    key = (conn_info['host'], conn_info['port'], conn_info['dbname'], conn_info['user'])
+    conn = _CAST_CONNECTIONS.get(key)
+    if conn is None or conn.closed:
+        conn = post_db.open_connection(conn_info, False, True, **_CAST_CONNECTION_PARAMS)
+        # A failed cast would otherwise abort the transaction for every later cast, and an open transaction
+        # holds back vacuum on the source for the whole run.
+        conn.autocommit = True
+        _CAST_CONNECTIONS[key] = conn
+    return key, conn
+
+
+def _fetch_cast_once(conn_info, query):
+    key, conn = _cast_connection(conn_info)
+    try:
         with conn.cursor() as cur:
-            query = create_hstore_elem_query(elem)
             cur.execute(query)
-            res = cur.fetchone()[0]
-            hstore_elem = reduce(tuples_to_map, [res[i:i + 2] for i in range(0, len(res), 2)], {})
-            return hstore_elem
+            return cur.fetchone()[0]
+    except psycopg2.extensions.QueryCanceledError:
+        # statement_timeout: the connection is fine, and retrying would only wait another 60 s
+        raise
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        del _CAST_CONNECTIONS[key]
+        conn.close()
+        raise
+
+
+def fetch_cast(conn_info, query):
+    """The single value `query` returns, on the database's cached connection, reconnecting once if it broke."""
+    try:
+        return _fetch_cast_once(conn_info, query)
+    except psycopg2.extensions.QueryCanceledError:
+        raise
+    except (psycopg2.OperationalError, psycopg2.InterfaceError) as err:
+        LOGGER.warning('Reconnecting to cast a value, after: %s', err)
+        return _fetch_cast_once(conn_info, query)
+
+
+def create_hstore_elem(conn_info, elem):
+    res = fetch_cast(conn_info, create_hstore_elem_query(elem))
+    return reduce(tuples_to_map, [res[i:i + 2] for i in range(0, len(res), 2)], {})
 
 
 def create_array_elem(elem, sql_datatype, conn_info):
     if elem is None:
         return None
 
-    with post_db.open_connection(conn_info, False, True) as conn:
-        with conn.cursor() as cur:
-            if sql_datatype == 'bit[]':
-                cast_datatype = 'boolean[]'
-            elif sql_datatype == 'boolean[]':
-                cast_datatype = 'boolean[]'
-            elif sql_datatype == 'character varying[]':
-                cast_datatype = 'character varying[]'
-            elif sql_datatype == 'cidr[]':
-                cast_datatype = 'cidr[]'
-            elif sql_datatype == 'citext[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'date[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'double precision[]':
-                cast_datatype = 'double precision[]'
-            elif sql_datatype == 'hstore[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'integer[]':
-                cast_datatype = 'integer[]'
-            elif sql_datatype == 'inet[]':
-                cast_datatype = 'inet[]'
-            elif sql_datatype == 'json[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'jsonb[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'macaddr[]':
-                cast_datatype = 'macaddr[]'
-            elif sql_datatype == 'money[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'numeric[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'real[]':
-                cast_datatype = 'real[]'
-            elif sql_datatype == 'smallint[]':
-                cast_datatype = 'smallint[]'
-            elif sql_datatype == 'text[]':
-                cast_datatype = 'text[]'
-            elif sql_datatype in ('time without time zone[]', 'time with time zone[]'):
-                cast_datatype = 'text[]'
-            elif sql_datatype in ('timestamp with time zone[]', 'timestamp without time zone[]'):
-                cast_datatype = 'text[]'
-            elif sql_datatype == 'uuid[]':
-                cast_datatype = 'text[]'
+    if sql_datatype == 'bit[]':
+        cast_datatype = 'boolean[]'
+    elif sql_datatype == 'boolean[]':
+        cast_datatype = 'boolean[]'
+    elif sql_datatype == 'character varying[]':
+        cast_datatype = 'character varying[]'
+    elif sql_datatype == 'cidr[]':
+        cast_datatype = 'cidr[]'
+    elif sql_datatype == 'citext[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'date[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'double precision[]':
+        cast_datatype = 'double precision[]'
+    elif sql_datatype == 'hstore[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'integer[]':
+        cast_datatype = 'integer[]'
+    elif sql_datatype == 'inet[]':
+        cast_datatype = 'inet[]'
+    elif sql_datatype == 'json[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'jsonb[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'macaddr[]':
+        cast_datatype = 'macaddr[]'
+    elif sql_datatype == 'money[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'numeric[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'real[]':
+        cast_datatype = 'real[]'
+    elif sql_datatype == 'smallint[]':
+        cast_datatype = 'smallint[]'
+    elif sql_datatype == 'text[]':
+        cast_datatype = 'text[]'
+    elif sql_datatype in ('time without time zone[]', 'time with time zone[]'):
+        cast_datatype = 'text[]'
+    elif sql_datatype in ('timestamp with time zone[]', 'timestamp without time zone[]'):
+        cast_datatype = 'text[]'
+    elif sql_datatype == 'uuid[]':
+        cast_datatype = 'text[]'
 
-            else:
-                # custom datatypes like enums
-                cast_datatype = 'text[]'
+    else:
+        # custom datatypes like enums
+        cast_datatype = 'text[]'
 
-            sql_stmt = f"""SELECT $stitch_quote${elem}$stitch_quote$::{cast_datatype}"""
-            cur.execute(sql_stmt)
-            res = cur.fetchone()[0]
-            return res
+    return fetch_cast(conn_info, f"""SELECT $stitch_quote${elem}$stitch_quote$::{cast_datatype}""")
 
 
 # pylint: disable=too-many-branches,too-many-nested-blocks,too-many-return-statements

@@ -7,7 +7,7 @@ import psycopg2
 
 from collections import namedtuple
 from datetime import datetime, date, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from dateutil.tz import tzoffset
 
 from tap_postgres.sync_strategies import logical_replication
@@ -42,6 +42,7 @@ class TestLogicalReplication(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
+        logical_replication._CAST_CONNECTIONS.clear()
         self.WalMessage = namedtuple('WalMessage', ['payload', 'data_start'])
         self.conn_info = {'host': 'foo',
                           'dbname': 'foo_db',
@@ -690,7 +691,7 @@ class TestLogicalReplication(unittest.TestCase):
     @patch("psycopg2.connect")
     def test_create_hstore_elem(self, mocked_connect):
         """Test if the output of create_hstore_elem is as expected"""
-        mocked_cursor = mocked_connect.return_value.__enter__.return_value.cursor
+        mocked_cursor = mocked_connect.return_value.cursor
         mocked_fetchone = mocked_cursor.return_value.__enter__.return_value.fetchone
         mocked_fetchone.return_value = (['foo', 'bar'],)
         elem = 'foo=>bar'
@@ -701,7 +702,7 @@ class TestLogicalReplication(unittest.TestCase):
     @patch("psycopg2.connect")
     def test_create_array_elem(self, mocked_connect):
         """Test if the output of create_array_elem is as expected"""
-        mocked_cursor = mocked_connect.return_value.__enter__.return_value.cursor
+        mocked_cursor = mocked_connect.return_value.cursor
         mocked_fetchone = mocked_cursor.return_value.__enter__.return_value.fetchone
         test_values = [('foo', '{bar}', ['bar']),
                        ('bit[]', {1}, [True]),
@@ -733,6 +734,84 @@ class TestLogicalReplication(unittest.TestCase):
             actual_output = logical_replication.create_array_elem(elem, sql_datatype, self.conn_info)
             self.assertEqual(expected_output, actual_output)
 
+    @patch("psycopg2.connect")
+    def test_create_array_elem_reuses_one_autocommit_connection(self, mocked_connect):
+        """Casts share one connection per database, opened with keepalives and a statement timeout"""
+        mocked_connect.return_value.closed = 0
+        mocked_fetchone = mocked_connect.return_value.cursor.return_value.__enter__.return_value.fetchone
+        mocked_fetchone.return_value = (['bar', 'baz'],)
+
+        for _ in range(3):
+            self.assertEqual(['bar', 'baz'], logical_replication.create_array_elem('{bar,baz}', 'text[]', self.conn_info))
+        self.assertEqual({'bar': 'baz'}, logical_replication.create_hstore_elem(self.conn_info, 'bar=>baz'))
+
+        mocked_connect.assert_called_once()
+        self.assertTrue(mocked_connect.return_value.autocommit)
+        connect_kwargs = mocked_connect.call_args.kwargs
+        self.assertEqual(1, connect_kwargs['keepalives'])
+        self.assertEqual('-c statement_timeout=60000', connect_kwargs['options'])
+
+    @patch("psycopg2.connect")
+    def test_create_array_elem_connection_per_database(self, mocked_connect):
+        """Each database gets its own cast connection"""
+        mocked_connect.return_value.closed = 0
+        mocked_fetchone = mocked_connect.return_value.cursor.return_value.__enter__.return_value.fetchone
+        mocked_fetchone.return_value = (['bar'],)
+
+        logical_replication.create_array_elem('{bar}', 'text[]', self.conn_info)
+        logical_replication.create_array_elem('{bar}', 'text[]', {**self.conn_info, 'dbname': 'other_db'})
+
+        self.assertEqual(['foo_db', 'other_db'], [c.kwargs['dbname'] for c in mocked_connect.call_args_list])
+
+    @patch("psycopg2.connect")
+    def test_create_array_elem_reconnects_once(self, mocked_connect):
+        """A broken cast connection is closed and replaced, and the cast retried once"""
+        broken, fresh = MagicMock(closed=0), MagicMock(closed=0)
+        broken.cursor.return_value.__enter__.return_value.execute.side_effect = psycopg2.OperationalError('gone')
+        fresh.cursor.return_value.__enter__.return_value.fetchone.return_value = (['bar'],)
+        mocked_connect.side_effect = [broken, fresh]
+
+        self.assertEqual(['bar'], logical_replication.create_array_elem('{bar}', 'text[]', self.conn_info))
+        self.assertEqual(['bar'], logical_replication.create_array_elem('{bar}', 'text[]', self.conn_info))
+
+        broken.close.assert_called_once()
+        self.assertEqual(2, mocked_connect.call_count)
+
+    @patch("psycopg2.connect")
+    def test_create_array_elem_raises_when_reconnect_fails(self, mocked_connect):
+        """A cast that fails on a fresh connection too raises"""
+        mocked_connect.return_value.closed = 0
+        mocked_execute = mocked_connect.return_value.cursor.return_value.__enter__.return_value.execute
+        mocked_execute.side_effect = psycopg2.OperationalError('gone')
+
+        with self.assertRaises(psycopg2.OperationalError):
+            logical_replication.create_array_elem('{bar}', 'text[]', self.conn_info)
+        self.assertEqual(2, mocked_connect.call_count)
+
+    @patch("psycopg2.connect")
+    def test_create_array_elem_does_not_retry_on_statement_timeout(self, mocked_connect):
+        """A cast that hits statement_timeout raises at once and keeps the connection"""
+        mocked_connect.return_value.closed = 0
+        mocked_execute = mocked_connect.return_value.cursor.return_value.__enter__.return_value.execute
+        mocked_execute.side_effect = psycopg2.extensions.QueryCanceledError('canceling statement due to timeout')
+
+        with self.assertRaises(psycopg2.extensions.QueryCanceledError):
+            logical_replication.create_array_elem('{bar}', 'text[]', self.conn_info)
+        mocked_connect.assert_called_once()
+        mocked_connect.return_value.close.assert_not_called()
+
+    @patch("psycopg2.connect")
+    def test_create_array_elem_keeps_connection_on_bad_value(self, mocked_connect):
+        """A value the server can't cast raises without dropping the connection"""
+        mocked_connect.return_value.closed = 0
+        mocked_execute = mocked_connect.return_value.cursor.return_value.__enter__.return_value.execute
+        mocked_execute.side_effect = psycopg2.DataError('malformed array literal')
+
+        with self.assertRaises(psycopg2.DataError):
+            logical_replication.create_array_elem('{bar', 'text[]', self.conn_info)
+        mocked_connect.return_value.close.assert_not_called()
+        self.assertEqual(1, len(logical_replication._CAST_CONNECTIONS))
+
     def test_selected_array_to_singer_value(self):
         """Test if selected_array_to_singer_value returns excpected output"""
         sql_datatype = 'date'
@@ -747,7 +826,7 @@ class TestLogicalReplication(unittest.TestCase):
     @patch("psycopg2.connect")
     def test_selected_value_to_singer_value(self, mocked_connect):
         """Test if selected_value_to_singer_value returns expected value"""
-        mocked_cursor = mocked_connect.return_value.__enter__.return_value.cursor
+        mocked_cursor = mocked_connect.return_value.cursor
         mocked_fetchone = mocked_cursor.return_value.__enter__.return_value.fetchone
         mocked_fetchone.return_value = (['foo'],)
         test_values = [
@@ -912,7 +991,7 @@ class TestLogicalReplication(unittest.TestCase):
     @patch("psycopg2.connect")
     def test_impl_with_sql_datatype_is_hstore(self, mocked_connect):
         """Test selected_value_to_singer_value_impl if datatype is hstore"""
-        mocked_cursor = mocked_connect.return_value.__enter__.return_value.cursor
+        mocked_cursor = mocked_connect.return_value.cursor
         mocked_fetchone = mocked_cursor.return_value.__enter__.return_value.fetchone
         mocked_fetchone.return_value = (['1', '0', '2', '1'],)
         og_sql_datatype = 'hstore'
