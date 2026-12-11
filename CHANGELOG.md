@@ -1,3 +1,12 @@
+2.3.1 (2026-12-11)
+-------------------
+**Fixes**
+- LOG_BASED: cast array and hstore values on one cached connection per database instead of opening a new connection
+  for every value. Opening one per value (~40 ms with TLS) held replication of tables with array columns to ~25–75
+  rows/s, and a bulk update of such a table stalled the whole job for hours. The connection is autocommit, with TCP
+  keepalives and a 60 s statement timeout, and is reopened once if it breaks. Output is unchanged.
+  Also released as 2.1.1 from `release/v2.1.x`.
+
 2.3.0 (unreleased)
 -------------------
 **Changes**
