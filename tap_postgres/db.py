@@ -36,7 +36,7 @@ def fully_qualified_table_name(schema, table):
     return f'"{canonicalize_identifier(schema)}"."{canonicalize_identifier(table)}"'
 
 
-def open_connection(conn_config, logical_replication=False, prioritize_primary=False):
+def open_connection(conn_config, logical_replication=False, prioritize_primary=False, **connect_params):
     cfg = {
         'application_name': 'pipelinewise',
         'host': conn_config['host'],
@@ -61,6 +61,7 @@ def open_connection(conn_config, logical_replication=False, prioritize_primary=F
     if logical_replication:
         cfg['connection_factory'] = psycopg2.extras.LogicalReplicationConnection
 
+    cfg.update(connect_params)
     conn = psycopg2.connect(**cfg)
 
     return conn
