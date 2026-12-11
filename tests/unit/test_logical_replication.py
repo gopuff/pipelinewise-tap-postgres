@@ -789,6 +789,18 @@ class TestLogicalReplication(unittest.TestCase):
         self.assertEqual(2, mocked_connect.call_count)
 
     @patch("psycopg2.connect")
+    def test_create_array_elem_does_not_retry_on_statement_timeout(self, mocked_connect):
+        """A cast that hits statement_timeout raises at once and keeps the connection"""
+        mocked_connect.return_value.closed = 0
+        mocked_execute = mocked_connect.return_value.cursor.return_value.__enter__.return_value.execute
+        mocked_execute.side_effect = psycopg2.extensions.QueryCanceledError('canceling statement due to timeout')
+
+        with self.assertRaises(psycopg2.extensions.QueryCanceledError):
+            logical_replication.create_array_elem('{bar}', 'text[]', self.conn_info)
+        mocked_connect.assert_called_once()
+        mocked_connect.return_value.close.assert_not_called()
+
+    @patch("psycopg2.connect")
     def test_create_array_elem_keeps_connection_on_bad_value(self, mocked_connect):
         """A value the server can't cast raises without dropping the connection"""
         mocked_connect.return_value.closed = 0

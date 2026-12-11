@@ -169,6 +169,9 @@ def _fetch_cast_once(conn_info, query):
         with conn.cursor() as cur:
             cur.execute(query)
             return cur.fetchone()[0]
+    except psycopg2.extensions.QueryCanceledError:
+        # statement_timeout: the connection is fine, and retrying would only wait another 60 s
+        raise
     except (psycopg2.OperationalError, psycopg2.InterfaceError):
         del _CAST_CONNECTIONS[key]
         conn.close()
@@ -179,6 +182,8 @@ def fetch_cast(conn_info, query):
     """The single value `query` returns, on the database's cached connection, reconnecting once if it broke."""
     try:
         return _fetch_cast_once(conn_info, query)
+    except psycopg2.extensions.QueryCanceledError:
+        raise
     except (psycopg2.OperationalError, psycopg2.InterfaceError) as err:
         LOGGER.warning('Reconnecting to cast a value, after: %s', err)
         return _fetch_cast_once(conn_info, query)
