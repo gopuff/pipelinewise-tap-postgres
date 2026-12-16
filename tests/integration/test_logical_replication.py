@@ -5,6 +5,7 @@ import unittest
 import unittest.mock
 
 import tap_postgres
+from tap_postgres.sync_strategies import logical_replication
 
 from ..utils import get_test_connection_config, ensure_test_table, create_replication_slot, drop_replication_slot, \
     set_replication_method_for_stream, get_test_connection, insert_record, drop_table
@@ -206,3 +207,45 @@ class TestLogicalReplication(unittest.TestCase):
         })
         self.assertEqual(messages[4]['type'], 'STATE')
         self.assertDictEqual(state, messages[4]['value'])
+
+
+class TestCastConnection(unittest.TestCase):
+    """Array and hstore values are cast on one cached connection, which is replaced if the server drops it"""
+
+    def setUp(self):
+        with contextlib.closing(get_test_connection(superuser=True)) as conn, conn.cursor() as cur:
+            cur.execute('CREATE EXTENSION IF NOT EXISTS hstore')
+        self.config = get_test_connection_config()
+        logical_replication._CAST_CONNECTIONS.clear()
+
+    def tearDown(self):
+        for conn in logical_replication._CAST_CONNECTIONS.values():
+            conn.close()
+        logical_replication._CAST_CONNECTIONS.clear()
+
+    @staticmethod
+    def cast_backend_pid():
+        conn, = logical_replication._CAST_CONNECTIONS.values()
+        with conn.cursor() as cur:
+            cur.execute('SELECT pg_backend_pid()')
+            return cur.fetchone()[0]
+
+    def test_casts_share_one_connection(self):
+        self.assertEqual(logical_replication.create_array_elem('{a,"b c",NULL}', 'text[]', self.config),
+                         ['a', 'b c', None])
+        pid = self.cast_backend_pid()
+        self.assertEqual(logical_replication.create_array_elem('{1,2}', 'integer[]', self.config), [1, 2])
+        self.assertEqual(logical_replication.create_hstore_elem(self.config, 'size=>big'), {'size': 'big'})
+        self.assertEqual(self.cast_backend_pid(), pid)
+
+    def test_reconnects_after_the_server_terminates_the_connection(self):
+        logical_replication.create_array_elem('{a}', 'text[]', self.config)
+        pid = self.cast_backend_pid()
+        with contextlib.closing(get_test_connection(superuser=True)) as conn, conn.cursor() as cur:
+            # The timeout makes it wait until the backend has exited (Postgres 14+)
+            cur.execute('SELECT pg_terminate_backend(%s, 5000)', (pid,))
+            self.assertTrue(cur.fetchone()[0])
+
+        with self.assertLogs(logical_replication.LOGGER, 'WARNING'):
+            self.assertEqual(logical_replication.create_array_elem('{b}', 'text[]', self.config), ['b'])
+        self.assertNotEqual(self.cast_backend_pid(), pid)
