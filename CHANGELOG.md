@@ -8,6 +8,8 @@
   Also released as 2.1.1 from `release/v2.1.x`.
 - LOG_BASED: pass array values to the cast as a SQL literal. A value containing `$stitch_quote$` ended the dollar
   quote and ran the rest as SQL; on the cached connection a `SET` run that way also lasted for every later cast.
+- LOG_BASED: open the cast connection with a 30 s TCP user timeout. If the network silently dropped traffic while a
+  cast was waiting for its result, the run hung for ~15 minutes, as keepalives don't probe while data is unacknowledged.
 
 2.3.0 (unreleased)
 -------------------

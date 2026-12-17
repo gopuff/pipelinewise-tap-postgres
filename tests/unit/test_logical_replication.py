@@ -737,7 +737,7 @@ class TestLogicalReplication(unittest.TestCase):
 
     @patch("psycopg2.connect")
     def test_create_array_elem_reuses_one_autocommit_connection(self, mocked_connect):
-        """Casts share one connection per database, opened with keepalives and a statement timeout"""
+        """Casts share one connection per database, opened with keepalives and TCP user and statement timeouts"""
         mocked_connect.return_value.closed = 0
         mocked_fetchone = mocked_connect.return_value.cursor.return_value.__enter__.return_value.fetchone
         mocked_fetchone.return_value = (['bar', 'baz'],)
@@ -750,6 +750,7 @@ class TestLogicalReplication(unittest.TestCase):
         self.assertTrue(mocked_connect.return_value.autocommit)
         connect_kwargs = mocked_connect.call_args.kwargs
         self.assertEqual(1, connect_kwargs['keepalives'])
+        self.assertEqual(30000, connect_kwargs['tcp_user_timeout'])
         self.assertEqual('-c statement_timeout=60000', connect_kwargs['options'])
 
     @patch("psycopg2.connect")
