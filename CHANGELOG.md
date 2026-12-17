@@ -1,3 +1,16 @@
+2.3.1 (2026-12-11)
+-------------------
+**Fixes**
+- LOG_BASED: cast array and hstore values on one cached connection per database instead of opening a new connection
+  for every value. Opening one per value (~40 ms with TLS) held replication of tables with array columns to ~25–75
+  rows/s, and a bulk update of such a table stalled the whole job for hours. The connection is autocommit, with TCP
+  keepalives and a 60 s statement timeout, and is reopened once if it breaks. Output is unchanged.
+  Also released as 2.1.1 from `release/v2.1.x`.
+- LOG_BASED: pass array values to the cast as a SQL literal. A value containing `$stitch_quote$` ended the dollar
+  quote and ran the rest as SQL; on the cached connection a `SET` run that way also lasted for every later cast.
+- LOG_BASED: open the cast connection with a 30 s TCP user timeout. If the network silently dropped traffic while a
+  cast was waiting for its result, the run hung for ~15 minutes, as keepalives don't probe while data is unacknowledged.
+
 2.3.0 (unreleased)
 -------------------
 **Changes**
