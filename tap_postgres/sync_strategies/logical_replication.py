@@ -245,7 +245,9 @@ def create_array_elem(elem, sql_datatype, conn_info):
         # custom datatypes like enums
         cast_datatype = 'text[]'
 
-    return fetch_cast(conn_info, f"""SELECT $stitch_quote${elem}$stitch_quote$::{cast_datatype}""")
+    # A literal, not pasted between dollar quotes: a value that contained the quote would end it and run as SQL,
+    # and a SET run that way would last for every later cast on the cached connection.
+    return fetch_cast(conn_info, sql.SQL('SELECT {}::{}').format(sql.Literal(elem), sql.SQL(cast_datatype)))
 
 
 # pylint: disable=too-many-branches,too-many-nested-blocks,too-many-return-statements

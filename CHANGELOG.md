@@ -6,6 +6,8 @@
   rows/s, and a bulk update of such a table stalled the whole job for hours. The connection is autocommit, with TCP
   keepalives and a 60 s statement timeout, and is reopened once if it breaks. Output is unchanged.
   Also released as 2.1.1 from `release/v2.1.x`.
+- LOG_BASED: pass array values to the cast as a SQL literal. A value containing `$stitch_quote$` ended the dollar
+  quote and ran the rest as SQL; on the cached connection a `SET` run that way also lasted for every later cast.
 
 2.3.0 (unreleased)
 -------------------

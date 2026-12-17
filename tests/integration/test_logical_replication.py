@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import psycopg2
 import unittest
 import unittest.mock
 
@@ -249,3 +250,18 @@ class TestCastConnection(unittest.TestCase):
         with self.assertLogs(logical_replication.LOGGER, 'WARNING'):
             self.assertEqual(logical_replication.create_array_elem('{b}', 'text[]', self.config), ['b'])
         self.assertNotEqual(self.cast_backend_pid(), pid)
+
+    def test_array_values_are_cast_as_data(self):
+        elem = '{"a $stitch_quote$ b","it\'s","back\\\\slash"}'
+        self.assertEqual(logical_replication.create_array_elem(elem, 'text[]', self.config),
+                         ['a $stitch_quote$ b', "it's", 'back\\slash'])
+
+    def test_array_value_cannot_run_sql_on_the_cast_connection(self):
+        elem = '{a}$stitch_quote$::text[]; SET statement_timeout = 0; SELECT $stitch_quote${b}'
+        with self.assertRaises(psycopg2.DataError):
+            logical_replication.create_array_elem(elem, 'text[]', self.config)
+
+        conn, = logical_replication._CAST_CONNECTIONS.values()
+        with conn.cursor() as cur:
+            cur.execute('SHOW statement_timeout')
+            self.assertEqual(cur.fetchone()[0], '1min')
