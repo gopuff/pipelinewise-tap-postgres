@@ -140,13 +140,15 @@ def create_hstore_elem_query(elem):
 # reuse one connection per database: opening one per value (~40 ms with TLS) held LOG_BASED replication of a
 # table with an array column to ~25-75 rows/s.
 _CAST_CONNECTIONS = {}
-# Keepalives, so a connection that a NAT or proxy dropped while idle fails within ~2 minutes instead of hanging,
-# and a statement timeout, since casting one value is instant.
+# Keepalives, so a connection that a NAT or proxy dropped while idle fails within ~2 minutes instead of hanging;
+# a TCP user timeout, since keepalives don't probe while a sent cast is unacknowledged and Linux would otherwise
+# retransmit for ~15 minutes; and a statement timeout, since casting one value is instant.
 _CAST_CONNECTION_PARAMS = {
     'keepalives': 1,
     'keepalives_idle': 60,
     'keepalives_interval': 15,
     'keepalives_count': 4,
+    'tcp_user_timeout': 30000,
     'options': '-c statement_timeout=60000',
 }
 
