@@ -1,3 +1,16 @@
+2.1.3 (unreleased)
+-------------------
+**Fixes**
+- Keep the catalog's column selection when a stream selects columns. `refresh_streams_schema`, which runs at the
+  start of every sync, replaced every column's metadata with a fresh discovery, which has no `selected`, so
+  `should_sync_column` fell back to its default and every column was synced in every replication method, whatever
+  the catalog selected or excluded: a column excluded with Meltano's `!stream.column` still reached the target.
+  A stream with any column `selected: true` (Meltano's `stream.*` or `stream.column`) now keeps each column's
+  `selected`, so an excluded column stays out; a column added since the catalog was built still gets the default.
+- A stream selected whole (`public-orders`, no property pattern) syncs every column, as before. Meltano deselects
+  every column (`!*.*`) before applying `select`, so its columns are all `selected: false`; that still means "all".
+  To exclude a column, select the stream with `.*` first: `public-orders.*` and `!public-orders.secret`.
+
 2.1.2 (2026-12-17)
 -------------------
 **Fixes**
