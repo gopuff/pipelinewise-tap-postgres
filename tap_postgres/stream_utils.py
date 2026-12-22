@@ -56,6 +56,18 @@ def clear_state_on_replication_change(state: Dict,
     return state
 
 
+def _selects_columns(md_map: Dict) -> bool:
+    """Whether the catalog selects this stream's columns, rather than the stream as a whole.
+
+    Meltano deselects every column (`!*.*`) before applying `select`, and selecting a stream without
+    a property pattern (`public-orders`) selects only the stream: every column stays
+    `selected: false`, which taps have always read as "all columns". So column selection is in use
+    only when some column is `selected: true` (`public-orders.*`, `public-orders.id`), and only then
+    do the `selected: false` columns mean "leave this one out" (`!public-orders.secret`).
+    """
+    return any(breadcrumb and md.get('selected') is True for breadcrumb, md in md_map.items())
+
+
 def refresh_streams_schema(conn_config: Dict, streams: List[Dict]):
     """
     Updates the streams schema & metadata with new discovery
@@ -85,12 +97,13 @@ def refresh_streams_schema(conn_config: Dict, streams: List[Dict]):
             # so let's copy those from the original stream object
             md_map = metadata.to_map(stream['metadata'])
             meta = md_map.get(())
+            selects_columns = _selects_columns(md_map)
 
             for idx_met, metadatum in enumerate(new_discovery[stream['tap_stream_id']]['metadata']):
                 if not metadatum['breadcrumb']:
                     meta.update(new_discovery[stream['tap_stream_id']]['metadata'][idx_met]['metadata'])
                     new_discovery[stream['tap_stream_id']]['metadata'][idx_met]['metadata'] = meta
-                elif 'selected' in md_map.get(tuple(metadatum['breadcrumb']), {}):
+                elif selects_columns and 'selected' in md_map.get(tuple(metadatum['breadcrumb']), {}):
                     # Column selection is in the catalog, not in discovery: keep it, or every column would be
                     # synced whatever the catalog selects. A column the catalog doesn't know (added since it was
                     # built) gets no `selected`, and so keeps should_sync_column's default.

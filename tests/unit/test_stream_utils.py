@@ -64,6 +64,20 @@ class TestRefreshStreamsSchema(TestCase):
         self.assertEqual(_synced_columns(stream), ['id', 'name'])
         self.assertFalse(metadata.to_map(stream['metadata'])[('properties', 'api_key')]['selected'])
 
+    def test_a_stream_selected_whole_syncs_every_column(self):
+        # Meltano's `!*.*` then `public-merchant`: the stream is selected, every column is `selected: false`.
+        stream = self.refresh(_discovered('id', 'name', 'api_key'),
+                              _catalog_stream({'id': False, 'name': False, 'api_key': False}))
+
+        self.assertEqual(_synced_columns(stream), ['api_key', 'id', 'name'])
+
+    def test_an_excluded_column_of_a_stream_selected_with_a_wildcard_stays_excluded(self):
+        # `public-merchant.*` and `!public-merchant.api_key`, as production selects it.
+        stream = self.refresh(_discovered('id', 'name', 'api_key', 'added_later'),
+                              _catalog_stream({'id': True, 'name': True, 'api_key': False}))
+
+        self.assertEqual(_synced_columns(stream), ['added_later', 'id', 'name'])
+
     def test_only_listed_columns_are_synced(self):
         stream = self.refresh(_discovered('id', 'name', 'price'),
                               _catalog_stream({'id': True, 'name': True, 'price': False}))
