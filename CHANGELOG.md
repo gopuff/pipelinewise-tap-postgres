@@ -1,4 +1,4 @@
-2.1.3 (unreleased)
+2.1.3 (2026-12-28)
 -------------------
 **Fixes**
 - Keep the catalog's column selection when a stream selects columns. `refresh_streams_schema`, which runs at the
